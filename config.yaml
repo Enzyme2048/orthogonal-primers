@@ -1,5 +1,6 @@
 generator:
   primer_length: 20
+  fixed_prefix: ""
   target_size: 200
   random_seed: 12345
   max_attempts: 50000

@@ -16,6 +16,7 @@ from .filters import (
     exceeds_homopolymer_limit,
     exceeds_repeat_limit,
     filter_candidate,
+    motifs_contained_in_prefix,
 )
 from .graph import build_conflict_graph, greedy_maximal_independent_set
 from .reporting import load_checkpoint, save_checkpoint, write_csv, write_json, write_yaml
@@ -128,6 +129,7 @@ def _build_filter_settings(config: dict) -> FilterSettings:
         near_palindrome_min_match=int(config["filters"]["near_palindrome_min_match"]),
         self_complementarity_run_threshold=int(config["filters"]["self_complementarity_run_threshold"]),
         forbidden_motifs=tuple(sorted(set(motifs))),
+        fixed_prefix=str(config["generator"].get("fixed_prefix", "")),
     )
 
 
@@ -151,13 +153,25 @@ def _can_embed_gc_count_in_full_length(
     return max(min_full_gc, min_possible_full_gc) <= min(max_full_gc, max_possible_full_gc)
 
 
-def _sample_gc_balanced_candidate(rng: random.Random, length: int, gc_min_fraction: float, gc_max_fraction: float) -> str:
-    min_gc, max_gc = _gc_count_range(length, gc_min_fraction, gc_max_fraction)
+def _sample_gc_balanced_candidate(
+    rng: random.Random,
+    length: int,
+    gc_min_fraction: float,
+    gc_max_fraction: float,
+    fixed_prefix: str = "",
+) -> str:
+    suffix_length = length - len(fixed_prefix)
+    min_total_gc, max_total_gc = _gc_count_range(length, gc_min_fraction, gc_max_fraction)
+    prefix_gc = fixed_prefix.count("G") + fixed_prefix.count("C")
+    min_gc = max(0, min_total_gc - prefix_gc)
+    max_gc = min(suffix_length, max_total_gc - prefix_gc)
+    if min_gc > max_gc:
+        raise ConfigError("No GC-balanced suffix is possible for the configured fixed prefix.")
     gc_count = rng.randint(min_gc, max_gc)
-    at_count = length - gc_count
+    at_count = suffix_length - gc_count
     bases = [rng.choice("GC") for _ in range(gc_count)] + [rng.choice("AT") for _ in range(at_count)]
     rng.shuffle(bases)
-    return "".join(bases)
+    return fixed_prefix + "".join(bases)
 
 
 def _relevant_three_prime_kmers(sequence: str, kmer_length: int, three_prime_window_nt: int) -> set[str]:
@@ -415,6 +429,7 @@ def _print_startup_summary(config: dict, paths: dict[str, Path], resume: bool) -
     generator_config = config["generator"]
     thermo_config = config["thermodynamics"]
     pairing_config = config["pairing"]
+    fixed_prefix = str(generator_config.get("fixed_prefix", ""))
     print("Starting orthogonal primer generation")
     print(f"  mode: {'resume' if resume else 'new run'}")
     print(f"  config: {config['_meta']['config_path']}")
@@ -423,6 +438,8 @@ def _print_startup_summary(config: dict, paths: dict[str, Path], resume: bool) -
         "  target:"
         f" size={generator_config['target_size']},"
         f" length={generator_config['primer_length']},"
+        f" fixed_prefix={fixed_prefix or '<none>'},"
+        f" variable_length={int(generator_config['primer_length']) - len(fixed_prefix)},"
         f" max_attempts={generator_config['max_attempts']}"
     )
     print(
@@ -434,6 +451,18 @@ def _print_startup_summary(config: dict, paths: dict[str, Path], resume: bool) -
         f" precompute_shortest_threshold_seq={bool(thermo_config.get('precompute_shortest_threshold_seq', False))},"
         f" pairing_enabled={bool(pairing_config.get('enabled', False))}"
     )
+
+
+def _print_fixed_prefix_warnings(filter_settings: FilterSettings) -> None:
+    fixed_prefix = filter_settings.fixed_prefix
+    if not fixed_prefix:
+        return
+    allowed_motifs = motifs_contained_in_prefix(fixed_prefix, filter_settings.forbidden_motifs)
+    if allowed_motifs:
+        print(
+            "WARNING: forbidden-motif exceptions are active; motifs entirely contained in the fixed prefix "
+            f"are allowed: {', '.join(allowed_motifs)}"
+        )
 
 
 def _print_progress(attempts: int, max_attempts: int, accepted_count: int, target_size: int, counters: Counter) -> None:
@@ -931,6 +960,7 @@ def run_generation(config: dict, resume: bool = False) -> None:
     generation_progress_meter = _WallclockProgressMeter()
 
     _print_startup_summary(config, paths, resume)
+    _print_fixed_prefix_warnings(filter_settings)
 
     precomputed_min_tm_run_length = 0
     precomputed_min_tm_run_length_reverse_complement = 0
@@ -1048,6 +1078,7 @@ def run_generation(config: dict, resume: bool = False) -> None:
                     primer_length,
                     float(config["composition"]["gc_min_fraction"]),
                     float(config["composition"]["gc_max_fraction"]),
+                    str(generator_config.get("fixed_prefix", "")),
                 )
                 if candidate in seen_sequences:
                     counters["duplicate"] += 1

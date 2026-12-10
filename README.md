@@ -144,7 +144,8 @@ Controls primer length, target size, randomness, checkpointing, and force-target
 
 Important fields:
 
-- `primer_length`: fixed primer length in nt.
+- `primer_length`: total fixed primer length in nt, including any fixed prefix.
+- `fixed_prefix`: optional fixed 5' DNA sequence prepended to every generated primer. The remaining `primer_length - len(fixed_prefix)` bases are generated normally. Leave empty for unconstrained 5' sequence.
 - `target_size`: requested number of final primers.
 - `random_seed`: seed for reproducibility. Use `null` for non-deterministic runs.
 - `max_attempts`: total random candidate attempt budget.
@@ -161,6 +162,8 @@ Controls GC fraction of generated primers.
 - `gc_max_fraction`
 
 Candidate generation itself samples within this GC range, so these limits shape the proposal distribution rather than acting only as a late filter.
+
+When `generator.fixed_prefix` is set, GC balancing applies to the complete primer, including the prefix.
 
 ### `filters`
 
@@ -181,6 +184,8 @@ Controls exact motif exclusions.
 - `motifs`: inline motifs to ban.
 - `motif_file`: optional path to a text file of motifs.
 - `include_reverse_complements`: if true, reverse complements of banned motifs are also banned.
+
+If a forbidden motif is entirely contained within `generator.fixed_prefix`, it is allowed and a startup warning is printed. The same motif is still rejected if it appears in the variable region or spans the prefix/suffix boundary.
 
 ### `thermodynamics`
 

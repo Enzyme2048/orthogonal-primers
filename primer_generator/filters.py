@@ -23,14 +23,28 @@ class FilterSettings:
     near_palindrome_min_match: int
     self_complementarity_run_threshold: int
     forbidden_motifs: tuple[str, ...]
+    fixed_prefix: str = ""
 
 
 def validate_alphabet_and_length(sequence: str, length: int) -> bool:
     return len(sequence) == length and all(base in DNA_ALPHABET for base in sequence)
 
 
-def contains_forbidden_motif(sequence: str, motifs: tuple[str, ...]) -> bool:
-    return any(motif and motif in sequence for motif in motifs)
+def contains_forbidden_motif(sequence: str, motifs: tuple[str, ...], fixed_prefix: str = "") -> bool:
+    prefix_length = len(fixed_prefix)
+    for motif in motifs:
+        if not motif:
+            continue
+        start = sequence.find(motif)
+        while start >= 0:
+            if start + len(motif) > prefix_length:
+                return True
+            start = sequence.find(motif, start + 1)
+    return False
+
+
+def motifs_contained_in_prefix(prefix: str, motifs: tuple[str, ...]) -> tuple[str, ...]:
+    return tuple(sorted({motif for motif in motifs if motif and motif in prefix}))
 
 
 def exceeds_homopolymer_limit(sequence: str, max_homopolymer: int) -> bool:
@@ -109,7 +123,7 @@ def filter_candidate(sequence: str, settings: FilterSettings) -> str | None:
         return "intrinsic_tm"
     if exceeds_repeat_limit(sequence, 2, settings.max_dinucleotide_repeats):
         return "dinucleotide_repeat"
-    if contains_forbidden_motif(sequence, settings.forbidden_motifs):
+    if contains_forbidden_motif(sequence, settings.forbidden_motifs, settings.fixed_prefix):
         return "forbidden_motif"
     if has_self_complementarity_risk(sequence, settings.self_complementarity_run_threshold):
         return "self_complementarity"

@@ -37,6 +37,7 @@ def parse_yaml(text: str) -> Any:
 
 DEFAULTS: dict[str, Any] = {
     "generator": {
+        "fixed_prefix": "",
         "random_seed": None,
         "max_attempts": 100000,
         "checkpoint_interval": 1000,
@@ -133,6 +134,16 @@ def _validate_config(config: dict[str, Any], config_path: Path) -> dict[str, Any
         raise ConfigError("generator.primer_length must be positive.")
     if config["generator"]["target_size"] <= 0:
         raise ConfigError("generator.target_size must be positive.")
+    fixed_prefix = config["generator"].get("fixed_prefix", "")
+    if not isinstance(fixed_prefix, str):
+        raise ConfigError("generator.fixed_prefix must be a DNA string.")
+    fixed_prefix = fixed_prefix.strip().upper()
+    if any(base not in {"A", "C", "G", "T"} for base in fixed_prefix):
+        raise ConfigError("generator.fixed_prefix must contain only A, C, G, and T.")
+    primer_length = int(config["generator"]["primer_length"])
+    if len(fixed_prefix) >= primer_length:
+        raise ConfigError("generator.fixed_prefix must be shorter than generator.primer_length.")
+    config["generator"]["fixed_prefix"] = fixed_prefix
     if config["generator"]["force_target_cycle_oversample_multiplier"] < 1.0:
         raise ConfigError("generator.force_target_cycle_oversample_multiplier must be at least 1.0.")
     if config["generator"]["force_target_post_target_seconds"] < 0.0:
@@ -141,6 +152,16 @@ def _validate_config(config: dict[str, Any], config_path: Path) -> dict[str, Any
     gc_max = config["composition"]["gc_max_fraction"]
     if not (0 <= gc_min <= gc_max <= 1):
         raise ConfigError("composition.gc_min_fraction and gc_max_fraction must satisfy 0 <= min <= max <= 1.")
+    min_total_gc = round(primer_length * gc_min)
+    max_total_gc = round(primer_length * gc_max)
+    suffix_length = primer_length - len(fixed_prefix)
+    prefix_gc = sum(base in {"G", "C"} for base in fixed_prefix)
+    min_suffix_gc = max(0, min_total_gc - prefix_gc)
+    max_suffix_gc = min(suffix_length, max_total_gc - prefix_gc)
+    if min_suffix_gc > max_suffix_gc:
+        raise ConfigError(
+            "generator.fixed_prefix is incompatible with the configured whole-primer GC range."
+        )
     if config["filters"]["max_homopolymer"] < 1:
         raise ConfigError("filters.max_homopolymer must be at least 1.")
     if config["filters"]["intrinsic_tm_min_c"] > config["filters"]["intrinsic_tm_max_c"]:

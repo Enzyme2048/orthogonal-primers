@@ -83,12 +83,19 @@ def _resolve_run_directory(config: dict[str, Any]) -> Path:
     return run_dir
 
 
-def _count_gc_constrained_sequences(length: int, gc_min_fraction: float, gc_max_fraction: float) -> int:
-    min_gc = round(length * gc_min_fraction)
-    max_gc = round(length * gc_max_fraction)
+def _count_gc_constrained_sequences(
+    length: int,
+    gc_min_fraction: float,
+    gc_max_fraction: float,
+    fixed_prefix: str = "",
+) -> int:
+    suffix_length = length - len(fixed_prefix)
+    prefix_gc = fixed_prefix.count("G") + fixed_prefix.count("C")
+    min_gc = max(0, round(length * gc_min_fraction) - prefix_gc)
+    max_gc = min(suffix_length, round(length * gc_max_fraction) - prefix_gc)
     total = 0
     for gc_count in range(min_gc, max_gc + 1):
-        total += math.comb(length, gc_count) * (2**length)
+        total += math.comb(suffix_length, gc_count) * (2**suffix_length)
     return total
 
 
@@ -121,6 +128,7 @@ def _sample_filtered_sequences(
             int(config["generator"]["primer_length"]),
             float(config["composition"]["gc_min_fraction"]),
             float(config["composition"]["gc_max_fraction"]),
+            str(config["generator"].get("fixed_prefix", "")),
         )
         if candidate in seen:
             counters["duplicate"] += 1
@@ -315,6 +323,7 @@ def run_calibration(config: dict[str, Any], overrides: dict[str, Any] | None = N
         int(config["generator"]["primer_length"]),
         float(config["composition"]["gc_min_fraction"]),
         float(config["composition"]["gc_max_fraction"]),
+        str(config["generator"].get("fixed_prefix", "")),
     )
     filtered_space_estimate = gc_space_size * local_pass_rate
 

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import io
+import random
 import json
 import tempfile
 import unittest
@@ -80,6 +81,36 @@ generator:
             with self.assertRaises(ConfigError):
                 load_config(path)
 
+    def test_load_config_normalizes_fixed_prefix(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp, "config.yaml")
+            path.write_text(
+                """
+generator:
+  primer_length: 10
+  target_size: 2
+  fixed_prefix: ggcc
+                """,
+                encoding="utf-8",
+            )
+            config = load_config(path)
+            self.assertEqual(config["generator"]["fixed_prefix"], "GGCC")
+
+    def test_load_config_rejects_invalid_fixed_prefix(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp, "config.yaml")
+            path.write_text(
+                """
+generator:
+  primer_length: 10
+  target_size: 2
+  fixed_prefix: GGN
+                """,
+                encoding="utf-8",
+            )
+            with self.assertRaises(ConfigError):
+                load_config(path)
+
 
 class EncodingTests(unittest.TestCase):
     def test_encode_decode_round_trip(self) -> None:
@@ -118,6 +149,24 @@ class FilterTests(unittest.TestCase):
         self.assertTrue(is_near_palindrome("ATGCATGCATGCATGCAT", 8))
         self.assertTrue(has_self_complementarity_risk("GCGTTAAACGCG", 4))
         self.assertEqual(filter_candidate("GCGCGATATATATATATATA", settings), "dinucleotide_repeat")
+
+    def test_forbidden_motif_is_allowed_only_inside_fixed_prefix(self) -> None:
+        motif = ("GGTCAC",)
+        self.assertFalse(contains_forbidden_motif("GGTCACATGC", motif, "GGTCAC"))
+        self.assertTrue(contains_forbidden_motif("GGTCACGGTCAC", motif, "GGTCAC"))
+        self.assertTrue(contains_forbidden_motif("GGTCAC", motif, "GGTC"))
+
+    def test_gc_balanced_sampler_accounts_for_fixed_prefix(self) -> None:
+        import primer_generator.generator as gen
+
+        rng = random.Random(7)
+        for _ in range(100):
+            sequence = gen._sample_gc_balanced_candidate(rng, 10, 0.4, 0.6, "GG")
+            self.assertTrue(sequence.startswith("GG"))
+            self.assertEqual(len(sequence), 10)
+            gc_count = sequence.count("G") + sequence.count("C")
+            self.assertGreaterEqual(gc_count, 4)
+            self.assertLessEqual(gc_count, 6)
 
     def test_intrinsic_tm_upper_bound_filter(self) -> None:
         settings = FilterSettings(
@@ -260,6 +309,63 @@ class ThermoAndGraphTests(unittest.TestCase):
 
 
 class IntegrationTests(unittest.TestCase):
+    def test_generation_prepends_fixed_prefix_and_warns_for_allowed_prefix_motif(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            config_path = tmp_path / "config.yaml"
+            config_path.write_text(
+                """
+generator:
+  primer_length: 8
+  fixed_prefix: GG
+  target_size: 3
+  random_seed: 13
+  max_attempts: 500
+  checkpoint_interval: 10
+composition:
+  gc_min_fraction: 0.25
+  gc_max_fraction: 0.75
+filters:
+  intrinsic_tm_min_c: -100.0
+  intrinsic_tm_max_c: 100.0
+  max_homopolymer: 8
+  max_dinucleotide_repeats: 8
+  max_trinucleotide_repeats: 8
+  near_palindrome_min_match: 99
+  self_complementarity_run_threshold: 99
+forbidden_motifs:
+  motifs:
+    - GG
+  include_reverse_complements: false
+thermodynamics:
+  pair_tm_max_c: 999.0
+  strand_concentration_nM: 250.0
+  monovalent_mM: 50.0
+  magnesium_mM: 0.0
+  min_alignment_run: 4
+  three_prime_window_nt: 3
+pairing:
+  enabled: false
+output:
+  root_dir: outputs
+  final_csv: final.csv
+  summary_json: summary.json
+  checkpoint_file: checkpoint.pkl
+  resolved_config_yaml: resolved.yaml
+                """,
+                encoding="utf-8",
+            )
+            config = load_config(config_path)
+            stdout = io.StringIO()
+            with redirect_stdout(stdout):
+                run_generation(config, resume=False)
+            run_dir = next(path for path in (tmp_path / "outputs").iterdir() if path.is_dir())
+            with (run_dir / "final.csv").open("r", encoding="utf-8", newline="") as handle:
+                rows = list(csv.DictReader(handle))
+            self.assertEqual(len(rows), 3)
+            self.assertTrue(all(row["sequence"].startswith("GG") for row in rows))
+            self.assertIn("forbidden-motif exceptions are active", stdout.getvalue())
+
     def test_pruning_kmer_prefilter_skips_full_scan_when_no_min_run_seed(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
